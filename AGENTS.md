@@ -1,0 +1,2 @@
+- コミットメッセージは英語で書き、Prefix を付ける。
+- PR タイトルは英語、本文は `## Why` / `## Summary` / `## Changes` / `## Verification` の構成で日本語で書く。
