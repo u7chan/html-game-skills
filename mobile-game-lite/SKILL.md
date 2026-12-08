@@ -1,0 +1,56 @@
+---
+name: mobile-game-lite
+description: スマホのブラウザゲームを「軽く」「手早く」「試作で」作る・直すと指定されたときに使う。縦画面が既定で、タッチ操作と誤爆防止の要点だけをまとめる。
+---
+
+# モバイルゲーム（軽量版）
+
+スマホ縦画面のブラウザゲームを、ビルド無し・依存ゼロで作る。`index.html` を開けば動く。
+軽量なのは**このスキル**であって作品ではない。ゲーム側のファイルは分けてよい。
+
+## 手順
+
+1. 遊びを1文で決める（操作・ルール・勝敗）。曖昧なら1回だけ確認する。
+2. `index.html` / `styles.css` / `script.js` を置く。
+3. 状態 → 更新（純粋関数）→ 描画 → 入力 → UI の順に書く。
+4. `node --check script.js` を通し、ヘッドレスブラウザで実際に触って確認する。
+
+## 必須の下地
+
+```html
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no" />
+```
+
+```css
+html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; }
+body { touch-action: none; user-select: none; -webkit-user-select: none;
+       -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; background: #000; }
+canvas { display: block; touch-action: none; }
+button { touch-action: manipulation; min-width: 44px; min-height: 44px; }
+```
+
+`user-scalable=no` は iOS のピンチに効かないので、JS でも止める。
+
+```js
+for (const type of ['gesturestart', 'gesturechange', 'gestureend']) {
+  document.addEventListener(type, (e) => e.preventDefault(), { passive: false });
+}
+document.addEventListener('contextmenu', (e) => e.preventDefault());
+```
+
+- ゲーム面は `position: fixed; inset: 0` で全面に敷く。余白・レターボックス・スクロールを作らない。
+- ドット絵は、1ゲームピクセルが整数個のデバイスピクセルになる倍率で拡大する（`devicePixelRatio` を掛けて計算する）。
+- HUD は数字3つ程度。ボタン（タップ対象）は44px以上、`env(safe-area-inset-*)` で端を避ける。
+- 向きは指示が無ければ縦。端末を回してもゲームの向きは変えない。
+
+## 入力
+
+- ゲーム面の `pointerdown/move/up/cancel` を `pointerId` で管理し、`preventDefault()` と `setPointerCapture` を付ける。
+- 触った位置にスティックを出し、**指を離したら必ず止める**（勝手に動き続けさせない）。
+- 補助として `keydown/keyup` を同じ状態へ流す。
+- `visibilitychange` / `blur` で入力をリセットしてポーズする。戻る「つづける」ボタンを必ず置く。
+- `AudioContext` はスタートボタンの `click` で作って `resume()` する（タッチの `pointerdown` では解錠されない）。
+
+## 終わりの条件
+
+指で遊べること。主向きとPC幅でスクロール0・コンソールエラー0、ピンチ/ダブルタップ/長押しで崩れない、離したら止まる。1つでも欠けたら未完成。
