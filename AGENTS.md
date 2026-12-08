@@ -1,15 +1,2 @@
-# AGENTS.md
-
-## コミットメッセージ
-
-- 英語で書く。
-- 先頭に Prefix を付ける (例: `feat:`, `fix:`, `docs:`, `refactor:`, `chore:`)。
-
-## Pull Request
-
-- タイトルは英語で書く。
-- 本文には次のセクションを設け、内容は日本語で記述する。
-  - `## Why`
-  - `## Summary`
-  - `## Changes`
-  - `## Verification`
+- コミットメッセージは英語で書き、Prefix を付ける。
+- PR タイトルは英語、本文は `## Why` / `## Summary` / `## Changes` / `## Verification` の構成で日本語で書く。
