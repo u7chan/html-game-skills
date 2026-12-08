@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="ja" data-orient="__ORIENTATION__">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no, maximum-scale=1">
+<meta name="theme-color" content="#12180c">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<title>__TITLE__</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app">
+  <canvas id="game" width="200" height="300" aria-label="ゲーム画面"></canvas>
+
+  <!-- HUD は数字だけ。ゲームループからは textContent しか触らない -->
+  <div id="hud" aria-hidden="true">
+    <span class="chip"><i class="ico ico-orb"></i><b id="hud-score">0</b></span>
+    <span class="chip hud-time"><span class="day-bar"><i id="hud-bar"></i></span><b id="hud-clock">0:60</b></span>
+    <button id="btn-pause" class="chip chip-btn" type="button" aria-label="ポーズ">❚❚</button>
+  </div>
+
+  <p id="toast" class="toast">左はんぶんを ドラッグ＝いどう ／ 右はんぶんを ドラッグして はなす＝うちあげ</p>
+
+  <div id="controls">
+    <button id="btn-action" class="ctrl-round" type="button" aria-label="うちあげ">
+      <span class="ctrl-ico">▲</span><span class="ctrl-txt">うちあげ</span>
+    </button>
+  </div>
+
+  <!-- タイトル・ポーズ・リザルトは別々のモーダルにしない。
+       世界に置いた掲示板（HUB）1枚を、中身と大きさだけ変えて使い回す。
+       背景のゲーム画面は隠さない。詳細は references/hub-screens.md。 -->
+  <section id="screen-title" class="screen" data-hub="title" role="dialog" aria-labelledby="title-name">
+    <div class="board">
+      <div class="board-face">
+        <div class="board-main">
+          <p class="board-kicker">たびの はじまり</p>
+          <h1 class="board-title" id="title-name">__TITLE__</h1>
+          <p class="board-lead">ひかる玉を ぜんぶ あつめよう。</p>
+          <ul class="howto">
+            <li><b>いどう</b><span>画面の左はんぶんを ドラッグ</span></li>
+            <li><b>うちあげ</b><span>右はんぶんを ドラッグして はなす</span></li>
+          </ul>
+        </div>
+        <div class="board-actions">
+          <button id="btn-start" class="plaque plaque-main" type="button">たびに でる</button>
+          <p class="board-note">PC：WASD / 矢印キーで移動、クリックで うちあげ、Esc でポーズ。</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="screen-pause" class="screen hidden" data-hub="pause" role="dialog" aria-labelledby="pause-name">
+    <div class="board board-compact">
+      <div class="board-face">
+        <div class="board-main">
+          <p class="board-kicker">キャンプ</p>
+          <h2 class="board-title board-title-sm" id="pause-name">ひとやすみ</h2>
+          <p class="board-note">アプリを 切りかえても だいじょうぶ。</p>
+        </div>
+        <div class="board-actions">
+          <button id="btn-resume" class="plaque plaque-main" type="button">つづける</button>
+          <button id="btn-sound" class="plaque" type="button">音：ON</button>
+          <button id="btn-quit" class="plaque" type="button">タイトルへ</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="screen-result" class="screen hidden" data-hub="result" role="dialog" aria-labelledby="result-title">
+    <div class="board board-record">
+      <div class="board-face">
+        <div class="board-main">
+          <p class="board-kicker">たびの きろく</p>
+          <h2 class="board-title board-title-sm" id="result-title">おしまい</h2>
+          <div class="record-sheet">
+            <dl class="stats">
+              <div><dt>あつめた玉</dt><dd><span id="result-score">0</span> ／ <span id="result-total">0</span></dd></div>
+              <div><dt>スコア</dt><dd class="score" id="result-final">0</dd></div>
+            </dl>
+          </div>
+        </div>
+        <div class="board-actions">
+          <button id="btn-retry" class="plaque plaque-main" type="button">もういちど</button>
+          <button id="btn-home" class="plaque" type="button">タイトルへ</button>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+<script src="script.js" defer></script>
+</body>
+</html>

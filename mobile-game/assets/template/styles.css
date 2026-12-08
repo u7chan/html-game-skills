@@ -1,0 +1,417 @@
+/* =========================================================
+   モバイルゲームの土台 — 触るものとしての見た目と誤爆防止
+   ========================================================= */
+:root {
+  --cream: #ffeecb;
+  --gold: #ffcc4d;
+  --line: rgba(255, 238, 203, .34);
+  --safe-t: env(safe-area-inset-top, 0px);
+  --safe-b: env(safe-area-inset-bottom, 0px);
+  --safe-l: env(safe-area-inset-left, 0px);
+  --safe-r: env(safe-area-inset-right, 0px);
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  overflow: hidden;            /* スクロールさせない */
+  overscroll-behavior: none;   /* 引っぱって更新・バウンドを止める */
+  background: #0d1409;
+}
+
+body {
+  font-family: "Hiragino Kaku Gothic ProN", "Noto Sans JP", system-ui, sans-serif;
+  color: var(--cream);
+  touch-action: manipulation;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ゲーム面：選択・コピー・長押しメニュー・タップハイライトを全部切る */
+#app {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* 本文として読ませたい箇所は opt-in で戻す */
+#app .selectable { -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }
+
+#game {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  -webkit-user-drag: none;
+  background: #25401c;
+}
+
+/* ---------- HUD（最小限） ---------- */
+#hud {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: calc(var(--safe-t) + 8px) calc(var(--safe-r) + 10px) 0 calc(var(--safe-l) + 10px);
+  pointer-events: none;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  background: rgba(14, 22, 10, .74);
+  border: 2px solid var(--line);
+  border-radius: 5px;
+  box-shadow: 2px 2px 0 rgba(0, 0, 0, .35);
+  font-size: clamp(14px, 3.6vw, 18px);
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.ico { width: .75em; height: .75em; border-radius: 50%; display: inline-block; }
+.ico-orb { background: var(--gold); box-shadow: inset -2px -2px 0 rgba(0, 0, 0, .28); }
+
+.hud-time { margin-left: auto; }
+.day-bar {
+  display: block;
+  width: clamp(56px, 20vw, 132px);
+  height: 9px;
+  background: rgba(0, 0, 0, .45);
+  border: 2px solid var(--line);
+  border-radius: 3px;
+  overflow: hidden;
+}
+#hud-bar { display: block; height: 100%; width: 100%; background: linear-gradient(90deg, #ffe07a, var(--gold)); }
+#hud-bar.warn { background: linear-gradient(90deg, #ff9a4d, #e8463c); }
+
+.chip-btn {
+  pointer-events: auto;
+  font-family: inherit;
+  color: inherit;
+  cursor: pointer;
+  min-width: 44px;
+  min-height: 44px;   /* タップ対象は 44px 以上（HUD でも例外にしない） */
+  justify-content: center;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.chip-btn:active { transform: translateY(2px); }
+
+/* ---------- ヒント ---------- */
+.toast {
+  position: absolute;
+  left: 50%;
+  bottom: calc(var(--safe-b) + clamp(96px, 24vh, 150px));
+  transform: translateX(-50%);
+  margin: 0;
+  width: max-content;
+  max-width: 86vw;
+  padding: 8px 12px;
+  background: rgba(14, 22, 10, .82);
+  border: 2px solid var(--line);
+  border-radius: 5px;
+  font-size: clamp(13px, 3.2vw, 15px);
+  font-weight: 700;
+  line-height: 1.5;
+  text-align: center;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity .5s ease;
+}
+.toast.show { opacity: 1; }
+
+/* ---------- コントロール（全画面の透過レイヤ＋押せる子） ---------- */
+#controls { position: absolute; inset: 0; pointer-events: none; }
+
+.ctrl-round {
+  position: absolute;
+  right: calc(var(--safe-r) + 14px);
+  bottom: calc(var(--safe-b) + 20px);
+  width: clamp(74px, 21vw, 104px);
+  aspect-ratio: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  border: 3px solid rgba(255, 238, 203, .55);
+  background: radial-gradient(circle at 34% 30%, #f7e6b8, #d9a94e 62%, #a67626);
+  color: #2a1d08;
+  font-family: inherit;
+  font-weight: 800;
+  box-shadow: 0 5px 0 rgba(0, 0, 0, .4);
+  pointer-events: auto;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-user-select: none;
+  user-select: none;
+  transition: transform .07s ease;
+}
+.ctrl-round:active { transform: translateY(4px); box-shadow: 0 1px 0 rgba(0, 0, 0, .4); }
+.ctrl-ico { font-size: clamp(20px, 5.6vw, 28px); line-height: 1; }
+.ctrl-txt { font-size: clamp(12px, 3vw, 14px); }
+
+/* ---------- 画面（HUB） ----------
+   タイトル・ポーズ・リザルトは「Web のモーダル」ではなく、世界に置かれた掲示板1枚。
+   背景のゲーム画面は消さず、下から板が上がってくる。
+   考え方と差し替え方は references/hub-screens.md。
+   素材を変えても、構造（背景を隠さない・同じ板・物理的な厚み）は残す。 */
+.screen {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  align-items: flex-end;      /* 中央寄せのカードにしない。足元に立てる */
+  justify-content: center;
+  padding: calc(var(--safe-t) + 14px) calc(var(--safe-r) + 14px) calc(var(--safe-b) + 16px) calc(var(--safe-l) + 14px);
+  overflow: auto;
+  touch-action: pan-y;        /* 板は縦スクロール可。ピンチ・ダブルタップ拡大は許可しない */
+}
+.screen.hidden { display: none; }
+
+/* 世界を暗幕で覆わない。足元だけ夜の濃さを足して、板と文字を読ませる */
+.screen::before {
+  content: '';
+  position: fixed;
+  inset: auto 0 0 0;
+  height: 58%;
+  background: linear-gradient(180deg, rgba(8, 15, 6, 0) 0%, rgba(8, 15, 6, .42) 52%, rgba(8, 15, 6, .74) 100%);
+  pointer-events: none;
+}
+
+/* 板（吊り紐つき）。中身と大きさだけ画面ごとに変え、素材と場所は共有する */
+.board {
+  position: relative;
+  z-index: 1;
+  width: min(460px, 100%);
+  margin-top: auto;           /* 下に寄せる */
+  padding-top: 12px;          /* 吊り紐のぶん */
+  animation: hub-rise .28s ease-out both;
+}
+.board-compact { width: min(360px, 100%); }
+.board-record  { width: min(420px, 100%); }
+
+.board::before {   /* 吊り紐 */
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 0;
+  width: 4px;
+  height: 12px;
+  margin-left: -2px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, #5a3a16, #d9b273 46%, #5a3a16);
+}
+
+.board-face {
+  position: relative;
+  padding: 20px 16px 16px;
+  text-align: center;
+  /* 木目は画像を使わず、重ねたグラデだけで足りる */
+  background:
+    repeating-linear-gradient(180deg, rgba(0, 0, 0, .14) 0 1px, rgba(255, 255, 255, .035) 1px 3px, transparent 3px 34px),
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, .04) 0 2px, transparent 2px 9px),
+    linear-gradient(180deg, #8a5b2b 0%, #6d411d 46%, #4f2c11 100%);
+  border: 3px solid #2f1a08;
+  border-radius: 4px;
+  box-shadow:
+    inset 0 2px 0 rgba(255, 228, 172, .32),
+    inset 0 -8px 18px rgba(0, 0, 0, .32),
+    0 7px 0 rgba(24, 12, 3, .75);   /* 板の厚み（硬い影）。カードの拡散影にしない */
+}
+
+/* 上角の釘。これだけで「吊ってある物」に見える */
+.board-face::before,
+.board-face::after {
+  content: '';
+  position: absolute;
+  top: 9px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 34% 30%, #ffeecb, #b98a2e 58%, #5a3d14);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .6);
+}
+.board-face::before { left: 11px; }
+.board-face::after  { right: 11px; }
+
+.board-main { min-width: 0; }
+
+.board-kicker {
+  margin: 0 0 2px;
+  font-size: clamp(11px, 2.9vw, 12px);
+  font-weight: 700;
+  letter-spacing: .22em;
+  color: rgba(255, 238, 203, .6);
+}
+.board-title {
+  margin: 0 0 6px;
+  font-size: clamp(26px, 8vw, 42px);
+  line-height: 1.16;
+  letter-spacing: .02em;
+  color: #fff1cf;
+  overflow-wrap: break-word;   /* 長いタイトルでも板からはみ出さない */
+  /* 縁取りで背景（世界）から分離する。ぼかし影は使わない */
+  text-shadow:
+    0 2px 0 #3a200c, 2px 0 0 #3a200c, -2px 0 0 #3a200c, 0 -2px 0 #3a200c,
+    0 5px 0 rgba(0, 0, 0, .35);
+}
+.board-title-sm { font-size: clamp(20px, 5.6vw, 26px); }
+.board-lead { margin: 0 0 10px; font-size: clamp(13px, 3.5vw, 15px); line-height: 1.6; color: #ffe8bd; word-break: keep-all; overflow-wrap: anywhere; }
+
+.howto { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 4px; text-align: left; }
+.howto li {
+  display: grid; grid-template-columns: 5.2em 1fr; gap: 8px;
+  padding: 4px 0 5px;
+  border-bottom: 1px dashed rgba(255, 238, 203, .22);
+  font-size: clamp(13px, 3.4vw, 14px); line-height: 1.45; color: #ffe8bd;
+}
+.howto li:last-child { border-bottom: 0; }
+.howto b { color: #ffd15c; }
+
+/* 押せる物は「木札」。角丸の Web ボタンにしない */
+.plaque {
+  display: block;
+  width: 100%;
+  min-height: 54px;
+  margin: 0 0 9px;
+  padding: 11px 14px;
+  font-family: inherit;
+  font-size: clamp(16px, 4.2vw, 18px);
+  font-weight: 800;
+  letter-spacing: .04em;
+  color: #fff1cf;
+  background: linear-gradient(180deg, #7a5427 0%, #5a3818 52%, #42260d 100%);
+  border: 2px solid #241305;
+  border-radius: 4px;
+  box-shadow:
+    inset 0 2px 0 rgba(255, 226, 170, .3),
+    inset 0 -4px 0 rgba(0, 0, 0, .3),
+    0 4px 0 rgba(20, 10, 2, .8);      /* 下方向の硬い影＝厚み */
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-user-select: none;
+  user-select: none;
+  transition: transform .06s ease, box-shadow .06s ease;
+}
+.plaque:active {
+  transform: translateY(3px);
+  box-shadow: inset 0 2px 0 rgba(255, 226, 170, .3), inset 0 -2px 0 rgba(0, 0, 0, .3), 0 1px 0 rgba(20, 10, 2, .8);
+}
+.plaque:focus-visible { outline: 3px solid var(--gold); outline-offset: 3px; }
+.plaque.hidden { display: none; }
+
+/* 一番強い行動は1つだけ。金の札にする */
+.plaque-main {
+  color: #2a1a05;
+  background: linear-gradient(180deg, #f6c65a 0%, #e2a02f 48%, #b96f14 100%);
+  border-color: #5d3208;
+  text-shadow: 0 1px 0 rgba(255, 244, 208, .7);
+}
+
+.board-note { margin: 2px 0 0; font-size: clamp(11px, 2.8vw, 12px); line-height: 1.5; color: rgba(255, 238, 203, .68); word-break: keep-all; overflow-wrap: anywhere; }
+
+/* リザルトは板に留めた紙。数字は紙の上に置く */
+.record-sheet {
+  position: relative;
+  margin: 0 0 12px;
+  padding: 9px 12px;
+  color: #3a2410;
+  background: linear-gradient(180deg, #f6e6c2, #e7cd9b);
+  border: 2px solid #b58a4c;
+  border-radius: 3px;
+  box-shadow: inset 0 0 0 3px rgba(255, 255, 255, .22), 0 3px 0 rgba(0, 0, 0, .28);
+}
+.record-sheet::before {   /* 留めているマスキングテープ */
+  content: '';
+  position: absolute;
+  top: -7px;
+  left: 50%;
+  width: 56px;
+  height: 15px;
+  margin-left: -28px;
+  background: rgba(255, 238, 203, .42);
+  border-left: 1px dashed rgba(58, 36, 16, .25);
+  border-right: 1px dashed rgba(58, 36, 16, .25);
+  transform: rotate(-2deg);
+}
+
+.stats { display: grid; grid-template-columns: 1fr auto; gap: 5px 10px; margin: 0; font-size: clamp(13px, 3.6vw, 15px); }
+.stats > div { display: contents; }
+.stats dt { text-align: left; opacity: .78; }
+.stats dd { margin: 0; text-align: right; font-weight: 800; font-variant-numeric: tabular-nums; }
+.stats dd.score { color: #a83a12; font-size: 1.15em; }
+
+@keyframes hub-rise {
+  from { opacity: 0; transform: translateY(22px); }
+  to   { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .board { animation: none; }
+}
+
+/* 画面が開いている間はゲームの操作系を止める（世界は見えたまま） */
+body.modal #controls,
+body.modal #toast { display: none; }
+
+/* タイトルとリザルトでは HUD を引っ込める。ポーズは数字を見せたまま、
+   開いている画面を呼ぶボタン（ポーズ）だけ消す */
+body[data-screen="title"] #hud,
+body[data-screen="result"] #hud { display: none; }
+body[data-screen="pause"] #btn-pause { visibility: hidden; }
+
+/* =========================================================
+   横画面プリセット
+   html の data-orient が landscape のときだけ効く（scaffold --orientation landscape）。
+   横持ちの最大の敵は「画面の高さが足りない」こと。余白と文字を vh 基準にし、
+   ボタンは親指の届く右端の中央寄りへ移す。縦のレイアウト側には手を入れない。
+   ========================================================= */
+html[data-orient="landscape"] .ctrl-round {
+  right: calc(var(--safe-r) + clamp(16px, 4vw, 34px));
+  bottom: calc(var(--safe-b) + clamp(18px, 9vh, 48px));
+  width: clamp(64px, 22vh, 96px);
+}
+
+html[data-orient="landscape"] .screen {
+  padding: calc(var(--safe-t) + 10px) calc(var(--safe-r) + 18px) calc(var(--safe-b) + 10px) calc(var(--safe-l) + 18px);
+}
+/* 横は高さが足りない。板を2カラムにして、縦に伸びる要素（howto）を左に寄せる */
+html[data-orient="landscape"] .board { width: min(720px, 100%); }
+html[data-orient="landscape"] .board-compact { width: min(560px, 100%); }
+html[data-orient="landscape"] .board-compact .board-main { align-self: center; }
+html[data-orient="landscape"] .board-face {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(190px, 270px);
+  gap: 0 18px;
+  align-items: start;
+  padding: 20px 16px 14px;
+  text-align: left;
+}
+html[data-orient="landscape"] .board-kicker { font-size: clamp(10px, 2.6vh, 11px); }
+html[data-orient="landscape"] .board-title { margin-bottom: 5px; font-size: clamp(20px, 6.2vh, 28px); }
+html[data-orient="landscape"] .board-lead { margin-bottom: 7px; font-size: clamp(12px, 3.2vh, 14px); }
+html[data-orient="landscape"] .howto { gap: 2px; margin-bottom: 0; }
+html[data-orient="landscape"] .howto li { padding: 3px 0; font-size: clamp(12px, 3.1vh, 13px); }
+html[data-orient="landscape"] .plaque { min-height: 46px; padding: 8px 12px; margin-bottom: 7px; font-size: clamp(15px, 3.8vh, 17px); }
+html[data-orient="landscape"] .board-note { font-size: clamp(10px, 2.6vh, 11px); }
+html[data-orient="landscape"] .record-sheet { margin-top: 6px; margin-bottom: 0; padding: 8px 10px; }
+html[data-orient="landscape"] .stats { font-size: clamp(12px, 3.2vh, 14px); }

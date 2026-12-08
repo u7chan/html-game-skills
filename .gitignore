@@ -1,0 +1,7 @@
+.DS_Store
+node_modules/
+.tmp/
+.venv/
+__pycache__/
+*.log
+.playwright/
