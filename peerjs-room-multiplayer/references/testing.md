@@ -156,7 +156,8 @@ export default async ({ page, context }) => {
 6. ホストの再接続完了まで数秒〜最大8秒程度かかるため、待機時間を短くしない。
 
 初回参加の失敗は、Peer作成と接続確立のタイムアウト・再試行があるため、
-最終エラー表示まで最大30秒程度かかる。テストの待機時間を短い固定値にしない。
+最終エラー表示まで最大80秒程度かかる（Peer作成10秒＋接続15秒の試行を最大3回、
+再試行待ちを含む）。テストの待機時間を短い固定値にしない。
 
 ## 5. ローカルPeerServerのスクリプト
 
@@ -177,7 +178,8 @@ export default async ({ page, context }) => {
 
 - ホストとゲストを別端末・別ネットワークに置く。
 - 公開PeerJSクラウドの既定STUN/TURNはベストエフォート。本番は自前STUN/TURNを `iceServers` に設定する。
-- 自前TURNを設定したら、通常接続に加えて `iceTransportPolicy: 'relay'` でも接続する。
+- 自前TURNを設定したら、通常接続に加えて `NET_CFG.iceTransportPolicy` を `'relay'` にして接続する
+  （`iceTransportPolicy` は `NET_CFG.iceServers` を設定した場合だけ反映される）。
   `webrtc-internals` で選択されたcandidate pairが `relay` であることを確認する。
 - 同じWiFi、WiFi↔4G、4G↔4G、VPNあり/なしを試す。
 - 接続失敗時は、シグナリングのWSS遮断（`network`/`server-error`）と、
@@ -193,7 +195,7 @@ export default async ({ page, context }) => {
   本番の別端末を模すならブラウザコンテキストを分ける。
 - ホストのコードを取得する前にゲストを参加させない。
 - `waitForFunction` のタイムアウトを短くしすぎない。P2Pは初回ICEに数秒かかり、
-  参加再試行と最終エラー表示には最大30秒程度かかる。
+  参加再試行と最終エラー表示には最大80秒程度かかる。
 - PeerJSの公開クラウドはレイテンシが不安定。E2EはローカルPeerServerで行う。
 - ページを閉じた後の `page.evaluate` は失敗する。閉じる前に状態を取る。
 - 接続が残ったままテストを終えると、次のテストでIDが衝突することがある。

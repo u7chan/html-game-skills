@@ -27,6 +27,7 @@ const NET_CFG = {
   iceGraceMs: 15000,
   maxBufferedBytes: 65536,
   iceServers: null,          // 本番は自前STUN/TURN一覧を注入する
+  iceTransportPolicy: null,  // relay確認時だけ 'relay'（iceServers必須）
   protocolVersion: 1,
 };
 
@@ -50,7 +51,12 @@ function peerOptions() {
   // null なら PeerJS 1.5.4 既定の公開STUN/TURN（ベストエフォート）を使う。
   // config を渡すと既定は置き換わるので、自前設定にはSTUNとTURNを両方入れる。
   const options = { debug: 0 };
-  if (NET_CFG.iceServers) options.config = { iceServers: NET_CFG.iceServers };
+  if (NET_CFG.iceServers) {
+    options.config = { iceServers: NET_CFG.iceServers };
+    if (NET_CFG.iceTransportPolicy) {
+      options.config.iceTransportPolicy = NET_CFG.iceTransportPolicy;
+    }
+  }
   return options;
 }
 ```
@@ -432,7 +438,7 @@ function joinRoom(rawCode, attempt = 0) {
   }, NET_CFG.peerOpenTimeoutMs);
 
   p.on('open', () => {
-    if (NET.peer !== p) return;
+    if (NET.peer !== p || NET.disconnected || NET.closing) return;
     clearSignalingRetry();
     if (connectStarted) {
       if (connected) APP.onStatus('再接続した');
@@ -600,7 +606,8 @@ function clearSignalingRetry() {
 }
 
 function scheduleSignalingReconnect(peer) {
-  if (!peer || peer !== NET.peer || NET.closing || NET.signalingBlocked || peer.destroyed) return;
+  if (!peer || peer !== NET.peer || NET.closing || NET.disconnected ||
+      NET.signalingBlocked || peer.destroyed) return;
   if (NET.signalingTimer) return;
   const delay = Math.min(
     1000 * Math.pow(2, NET.signalingRetry),
@@ -610,7 +617,8 @@ function scheduleSignalingReconnect(peer) {
   APP.onStatus('シグナリングに再接続中…');
   NET.signalingTimer = setTimeout(() => {
     NET.signalingTimer = 0;
-    if (peer !== NET.peer || NET.closing || peer.destroyed) return;
+    if (peer !== NET.peer || NET.closing || NET.disconnected ||
+        NET.signalingBlocked || peer.destroyed) return;
     if (!peer.disconnected) {
       scheduleSignalingReconnect(peer);
       return;

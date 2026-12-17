@@ -98,7 +98,7 @@
 - [ ] ゲスト退出でロスターが減る。ホスト退出でゲストがポーズする。
 - [ ] 存在しないコード・サーバー停止・満員で無反応にならない。
 - [ ] シグナリングだけ停止→復旧しても、既存DataChannelが維持され、新規参加が再開できる。
-- [ ] TURN設定時は `iceTransportPolicy: 'relay'` でも接続できる。`webrtc-internals` で `relay` 候補を確認する。
+- [ ] TURN設定時は `NET_CFG.iceTransportPolicy = 'relay'` でも接続できる。`webrtc-internals` で `relay` 候補を確認する。
 - [ ] ページを閉じた後に接続・タイマーが残らない。
 - [ ] コンソールエラー0。
 - [ ] 実機の別ネットワークでSTUN/TURNを確認する（未確認なら明記）。
