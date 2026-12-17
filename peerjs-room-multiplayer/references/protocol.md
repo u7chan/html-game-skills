@@ -2,6 +2,7 @@
 
 PeerJS（WebRTC DataChannel）上の、ホスト権威スター型ルーム。
 メッセージはJSON。制御（init/start/roster/bye）と状態（pos/edit）を同じチャネルに流す。
+位置のような高頻度メッセージは、送信バッファが詰まったら捨てる低優先度として扱う。
 この仕様は動作しているゲームの実装から抽出した最小構成で、アプリ固有の
 「ワールド／ブロック」は `snapshot` とアプリメッセージに一般化している。
 
@@ -24,13 +25,17 @@ createRoom
        ├─ open ──────────────► lobby
        ├─ connection ────────► 上限/フェーズ確認 → roster追加 → init送信 → 全員へroster
        ├─ error(unavailable-id) → コードを引き直して再試行
+       ├─ disconnected/network ─► peer.reconnect() をバックオフ付きで試行
+       │                          （既存DataChannelは維持。openは再接続でも再発火）
        └─ start ─────────────► 初期状態を確定 → start送信 → 自分の世界開始
 
 [ゲスト]
 joinRoom(code)
   └─ new Peer(undefined)
-       ├─ open ──────────────► peer.connect(PREFIX-CODE, metadata)
+       ├─ open（初回のみ）──► peer.connect(PREFIX-CODE, metadata)
        ├─ conn.open ─────────► 待機（init待ち）
+       ├─ signaling error ───► peer.reconnect()。接続済みならDataChannelを維持
+       ├─ peer作成/接続失敗 ─► バックオフ付きで数回再試行
        ├─ init ──────────────► lobby（started=false）または即開始（started=true）
        ├─ start ─────────────► 同じシード/状態で開始
        └─ bye / close / ICE ─► ホストロスト → ポーズ、再開不可
@@ -123,7 +128,7 @@ IDはPeerJSの `conn.peer` を使う。名前はサニタイズし、色など�
 - ホスト自身の `pos` は全員へ送る。
 - 受信側は `id` でリモートを特定し、目標値へ補間する。初回はスナップ。
 - 数値は有限か、範囲内かを検証してから反映する。
-- 位置は頻繁に更新されるので、詰まったら古い値を捨てる（最新値優先）設計が望ましい。
+- 位置は頻繁に更新されるので、`bufferedAmount` が大きい接続では送信をスキップする（最新値優先）。
   制御メッセージと同じ信頼性チャネルに載せる最小構成でも動くが、負荷時は遅延が累積する。
 
 ### edit（アプリ固有の共有状態）
@@ -155,14 +160,22 @@ IDはPeerJSの `conn.peer` を使う。名前はサニタイズし、色など�
 
 ## 4. 切断
 
-- `conn.close` / `conn.error` → その接続を退出扱い。
-- `peerConnection.iceConnectionState` が `failed` / `closed` → 即切断。
-- `disconnected` → 6秒の猶予後にまだ `disconnected` / `failed` なら切断。
-  （一時的なネットワーク揺れで即落とさない）
+シグナリング（PeerServerへのWebSocket）とデータ経路（RTCPeerConnection/DataChannel）を分けて扱う。
+
+- **シグナリングの `error` / `disconnected`** はDataChannelの切断ではない。
+  PeerJSは自動再接続しないので、`peer.reconnect()` をバックオフ付きで呼ぶ。
+  既存のDataConnectionは閉じず、進行中のゲームを止めない。
+  `open` は再接続でも再発火するため、初回の `connect()` とロビー初期化だけを1回に制限する。
+- 確立後の `conn.close` / `conn.error` → その接続を退出扱い。
+- `peerConnection.iceConnectionState` / `connectionState` が `failed` / `closed` → 即切断。
+- `disconnected` → 15秒程度の猶予後にまだ切断状態なら退出扱い。
+  （一時的な回線揺れ・WiFi/4G切替で即落とさない。モバイルのバックグラウンドは猶予を超えることもある）
 - ホスト側: ゲストを `conns` / `roster` / リモートアバターから削除し、全員へ `roster` を配る。
 - ゲスト側: ホストロスト。プレイ中ならポーズし、再開を無効化して退出導線を出す。
-- `netClosing` のようなフラグで、自分から閉じたときの close イベントが
+- `NET.closing` のようなフラグで、自分から閉じたときの close イベントが
   「相手が退出した」と二重処理しないようにする。
+- シグナリング再接続で同じホストIDを再取得できない場合、既存のDataChannelは維持できるが
+  新規参加は受け付けられない。UIでその状態を示す。
 
 ## 5. 後発参加
 
@@ -178,11 +191,17 @@ IDはPeerJSの `conn.peer` を使う。名前はサニタイズし、色など�
 
 ## 6. 再接続・ホストマイグレーション
 
-この実装には無い。必要なら次を追加する。
+含むもの:
 
-- 再接続: ゲストはルームコードを保持し、新しいPeerで再参加。
+- シグナリング再接続: `disconnected` / `network` で `peer.reconnect()` をバックオフ付きで実行する。
+  既存のDataChannelは維持し、ホストは同じルームで新規参加を受け付け続ける。
+- 初回参加・ICE失敗の再試行: Peer作成と接続確立を別タイムアウトにし、一時エラーは数回再試行する。
+
+含まないもの（必要なら追加する）:
+
+- ICE切断後の自動再参加: ゲストはルームコードを保持し、新しいPeerで再参加する。
   ホストは同じルームを維持し、`init` を再送する。ゲストのIDは変わるため、
-  ロスター上の古いIDを掃除する。
+  ロスター上の古いIDを掃除し、アプリはスナップショットから再開する必要がある。
 - ホストマイグレーション: 新しいホストを決め、全員が新ホストのIDへ接続し直す。
   状態の正本を誰が持つかを決める必要がある。スナップショットを持つゲストがいなければ
   復元できない。実装コストが高いので、要件が無ければ作らない。
@@ -207,5 +226,5 @@ IDはPeerJSの `conn.peer` を使う。名前はサニタイズし、色など�
 - スナップショットは差分ログを上限つきで持つ。無限に増やさない。
 - JSONは可読だが、位置メッセージを毎秒8回×人数分送る。必要なら短いキーやバイナリを検討する。
   まずは8Hz・数人で計測する。
-- `conn.dataChannel.bufferedAmount` が大きいときは位置送信をスキップする、
-  最新値だけ保持するなどのバックプレッシャを入れる。
+- `conn.dataChannel.bufferedAmount` が大きいときは位置送信をスキップする。
+  最新値優先で捨て、制御・編集・`init` は捨てない。

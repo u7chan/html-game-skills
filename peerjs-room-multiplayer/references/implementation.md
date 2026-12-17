@@ -19,8 +19,15 @@ const NET_CFG = {
   codeLen: 4,
   maxGuests: 5,
   sendHz: 8,
-  connectTimeoutMs: 14000,
-  iceGraceMs: 6000,
+  peerOpenTimeoutMs: 10000,
+  connectTimeoutMs: 15000,
+  joinRetryMax: 2,
+  joinRetryDelayMs: 800,
+  signalingRetryMaxMs: 8000,
+  iceGraceMs: 15000,
+  maxBufferedBytes: 65536,
+  iceServers: null,          // 本番は自前STUN/TURN一覧を注入する
+  iceTransportPolicy: null,  // relay確認時だけ 'relay'（iceServers必須）
   protocolVersion: 1,
 };
 
@@ -40,21 +47,24 @@ function peerOptions() {
       };
     }
   }
-  // 本番: 公開クラウド＋必要ならTURN
-  return {
-    debug: 0,
-    config: {
-      iceServers: [
-        { urls: 'stun:stun.l.google.com:19302' },
-        // { urls: 'turn:turn.example.com:3478', username: '...', credential: '...' },
-      ],
-    },
-  };
+  // 本番: NET_CFG.iceServers に自前のSTUN/TURN一覧を入れる。
+  // null なら PeerJS 1.5.4 既定の公開STUN/TURN（ベストエフォート）を使う。
+  // config を渡すと既定は置き換わるので、自前設定にはSTUNとTURNを両方入れる。
+  const options = { debug: 0 };
+  if (NET_CFG.iceServers) {
+    options.config = { iceServers: NET_CFG.iceServers };
+    if (NET_CFG.iceTransportPolicy) {
+      options.config.iceTransportPolicy = NET_CFG.iceTransportPolicy;
+    }
+  }
+  return options;
 }
 ```
 
 `peerOptions` を `?peerserver` で切り替えると、ローカルPeerServerでE2Eできる。
 本番ではCDN依存を許さないならPeerJSをバンドルする。
+異なるWiFi・4G・VPNをまたぐなら、公開既定に頼らず自前TURN（UDPとTCP/TLS 443）を
+`NET_CFG.iceServers` に設定する。PeerJS既定のTURNは公開・ベストエフォートで、可用性は保証されない。
 
 ## 1. アプリ側の契約
 
@@ -127,6 +137,10 @@ const NET = {
   closing: false,
   acc: 0,
   connectTimer: 0,
+  joinRetryTimer: 0,
+  signalingTimer: 0,
+  signalingRetry: 0,
+  signalingBlocked: false,
   pending: null,        // 世界生成前の差分
 };
 ```
@@ -170,6 +184,7 @@ function openHostPeer(attempt) {
   NET.room = code;
   const hostId = NET_CFG.prefix + code;
   let opened = false;
+  let openTimer = 0;
   let p = null;
 
   try {
@@ -181,8 +196,19 @@ function openHostPeer(attempt) {
     return;
   }
 
+  openTimer = setTimeout(() => {
+    if (opened || NET.peer !== p) return;
+    handlePeerError({ type: 'timeout' });
+  }, NET_CFG.peerOpenTimeoutMs);
+
   p.on('open', (id) => {
     if (NET.peer !== p) return;
+    clearTimeout(openTimer);
+    clearSignalingRetry();
+    if (opened) {
+      APP.onStatus('シグナリングに再接続した');
+      return;
+    }
     opened = true;
     NET.myId = id;
     NET.roster.clear();
@@ -200,15 +226,31 @@ function openHostPeer(attempt) {
     if (NET.peer !== p) return;
     // コード衝突は数回リトライ
     if (!opened && err && err.type === 'unavailable-id' && attempt < 3) {
-      setTimeout(() => openHostPeer(attempt + 1), 400);
+      clearTimeout(openTimer);
+      setTimeout(() => {
+        if (NET.peer !== p || NET.mode !== 'host') return;
+        openHostPeer(attempt + 1);
+      }, 400);
       return;
     }
-    handlePeerError(err);
+    if (!opened) {
+      clearTimeout(openTimer);
+      handlePeerError(err);
+      return;
+    }
+    // 確立後のシグナリングエラーでは、既存のDataChannelとゲームを壊さない。
+    if (err && err.type === 'unavailable-id') {
+      NET.signalingBlocked = true;
+      clearSignalingRetry();
+      APP.onStatus('シグナリングIDを再取得できない。新規参加は一時不可', 'error');
+      return;
+    }
+    if (isSignalingError(err)) scheduleSignalingReconnect(p);
   });
 
   p.on('disconnected', () => {
-    // シグナリングが切れても既存のDataChannelは動くことがある。
-    // PeerJSの自動再接続に任せる。恒久切断はICE/closeで検知する。
+    // シグナリングだけの切断。既存のDataChannelは維持し、同じIDで再接続する。
+    scheduleSignalingReconnect(p);
   });
 }
 ```
@@ -291,7 +333,7 @@ function onHostData(data, fromId) {
         t: 'pos', id: fromId,
         x: data.x, y: data.y, z: data.z,
         ry: data.ry, pitch: data.pitch, fly: !!data.fly,
-      }, fromId);
+      }, fromId, true);
       break;
     }
     case 'edit': {
@@ -351,7 +393,7 @@ function removeGuest(id) {
 ## 5. ゲスト
 
 ```js
-function joinRoom(rawCode) {
+function joinRoom(rawCode, attempt = 0) {
   if (!ensurePeerLib()) return;
   const code = validCode(rawCode);
   if (!code) {
@@ -362,11 +404,24 @@ function joinRoom(rawCode) {
   NET.mode = 'guest';
   NET.room = code;
   NET.disconnected = false;
-  APP.onStatus('部屋を探している…');
+  APP.onStatus(attempt ? '接続を再試行している…' : '部屋を探している…');
 
   let opened = false;
   let connected = false;
+  let connectStarted = false;
+  let failed = false;
   let p = null;
+
+  const failJoin = (err) => {
+    if (failed) return;
+    failed = true;
+    if (isRetryableJoinError(err) && attempt < NET_CFG.joinRetryMax) {
+      retryJoin(code, attempt + 1);
+      return;
+    }
+    handlePeerError(err);
+  };
+
   try {
     p = new window.Peer(undefined, peerOptions());
     NET.peer = p;
@@ -378,15 +433,25 @@ function joinRoom(rawCode) {
 
   clearTimeout(NET.connectTimer);
   NET.connectTimer = setTimeout(() => {
-    if (connected) return;
-    APP.onStatus('応答がない。コードを確認して', 'error');
-    cleanupNet();
-    NET.mode = 'solo';
-  }, NET_CFG.connectTimeoutMs);
+    if (connected || NET.peer !== p) return;
+    failJoin({ type: 'timeout' });
+  }, NET_CFG.peerOpenTimeoutMs);
 
   p.on('open', () => {
-    if (NET.peer !== p) return;
+    if (NET.peer !== p || NET.disconnected || NET.closing) return;
+    clearSignalingRetry();
+    if (connectStarted) {
+      if (connected) APP.onStatus('再接続した');
+      return;
+    }
+    connectStarted = true;
     opened = true;
+    clearTimeout(NET.connectTimer);
+    NET.connectTimer = setTimeout(() => {
+      if (connected || NET.peer !== p) return;
+      failJoin({ type: 'timeout' });
+    }, NET_CFG.connectTimeoutMs);
+
     let conn = null;
     try {
       conn = p.connect(NET_CFG.prefix + code, {
@@ -394,7 +459,7 @@ function joinRoom(rawCode) {
         metadata: { name: APP.name || '', color: APP.color || 0 },
       });
     } catch (e) {
-      handlePeerError({ type: 'webrtc' });
+      failJoin({ type: 'webrtc' });
       return;
     }
     NET.hostConn = conn;
@@ -402,25 +467,65 @@ function joinRoom(rawCode) {
       if (NET.hostConn !== conn) return;
       connected = true;
       clearTimeout(NET.connectTimer);
+      clearSignalingRetry();
       watchIce(conn, () => { if (NET.hostConn === conn) onHostLost(); });
       APP.onStatus('つながった。ホストの開始待ち…');
     });
     conn.on('data', (data) => onGuestData(data));
-    conn.on('close', () => { if (NET.hostConn === conn) onHostLost(); });
-    conn.on('error', () => { if (NET.hostConn === conn) onHostLost(); });
+    conn.on('close', () => {
+      if (NET.hostConn !== conn) return;
+      if (!connected) failJoin({ type: 'webrtc' });
+      else onHostLost();
+    });
+    conn.on('error', (err) => {
+      if (NET.hostConn !== conn) return;
+      if (!connected) failJoin(err && err.type ? err : { type: 'webrtc' });
+      else onHostLost();
+    });
   });
 
   p.on('error', (err) => {
     if (NET.peer !== p) return;
-    if (!opened || (err && err.type === 'peer-unavailable')) {
-      clearTimeout(NET.connectTimer);
-      handlePeerError(err);
-    } else {
-      handlePeerError(err);
+    if (!connected) {
+      if (!opened || !isSignalingError(err)) {
+        clearTimeout(NET.connectTimer);
+        failJoin(err);
+      } else {
+        // P2P未確立のままシグナリングだけ切れた場合も、接続タイマーで再試行する。
+        scheduleSignalingReconnect(p);
+      }
+      return;
     }
+    // 確立後はシグナリングエラーで既存のDataChannelを壊さない。
+    if (err && err.type === 'unavailable-id') {
+      NET.signalingBlocked = true;
+      clearSignalingRetry();
+      APP.onStatus('シグナリングに再接続できない。進行中の通信は継続', 'error');
+      return;
+    }
+    if (isSignalingError(err)) scheduleSignalingReconnect(p);
+  });
+
+  p.on('disconnected', () => {
+    if (NET.disconnected || NET.closing) return;
+    scheduleSignalingReconnect(p);
   });
 }
+
+function retryJoin(code, nextAttempt) {
+  cleanupNet();
+  NET.mode = 'solo';
+  APP.onStatus('接続を再試行している…');
+  NET.joinRetryTimer = setTimeout(() => {
+    NET.joinRetryTimer = 0;
+    joinRoom(code, nextAttempt);
+  }, NET_CFG.joinRetryDelayMs * nextAttempt);
+}
 ```
+
+参加は Peer の作成（シグナリング接続）と DataConnection の確立を別々のタイムアウトで管理する。
+一時的なシグナリング失敗・`peer-unavailable`・ICE 失敗は、短いバックオフを挟んで数回再試行する。
+確立後にシグナリングだけ切れた場合は、既存の DataChannel を閉じずに `peer.reconnect()` で同じ ID に戻す。
 
 ### ゲストの受信
 
@@ -479,16 +584,67 @@ function rosterArray() {
   }));
 }
 
-function broadcast(msg, exceptId) {
+function isSignalingError(err) {
+  const type = err && err.type ? err.type : '';
+  return type === 'network' || type === 'server-error' ||
+    type === 'socket-error' || type === 'socket-closed';
+}
+
+function isRetryableJoinError(err) {
+  const type = err && err.type ? err.type : '';
+  return [
+    'timeout', 'peer-unavailable', 'network', 'server-error',
+    'socket-error', 'socket-closed', 'webrtc',
+    'negotiation-failed', 'connection-closed',
+  ].includes(type);
+}
+
+function clearSignalingRetry() {
+  clearTimeout(NET.signalingTimer);
+  NET.signalingTimer = 0;
+  NET.signalingRetry = 0;
+}
+
+function scheduleSignalingReconnect(peer) {
+  if (!peer || peer !== NET.peer || NET.closing || NET.disconnected ||
+      NET.signalingBlocked || peer.destroyed) return;
+  if (NET.signalingTimer) return;
+  const delay = Math.min(
+    1000 * Math.pow(2, NET.signalingRetry),
+    NET_CFG.signalingRetryMaxMs
+  );
+  NET.signalingRetry = Math.min(NET.signalingRetry + 1, 4);
+  APP.onStatus('シグナリングに再接続中…');
+  NET.signalingTimer = setTimeout(() => {
+    NET.signalingTimer = 0;
+    if (peer !== NET.peer || NET.closing || NET.disconnected ||
+        NET.signalingBlocked || peer.destroyed) return;
+    if (!peer.disconnected) {
+      scheduleSignalingReconnect(peer);
+      return;
+    }
+    try {
+      peer.reconnect();
+    } catch (e) {
+      scheduleSignalingReconnect(peer);
+    }
+  }, delay);
+}
+
+function broadcast(msg, exceptId, lowPriority = false) {
   for (const [id, conn] of NET.conns) {
     if (id === exceptId) continue;
     if (!conn || !conn.open) continue;
+    if (lowPriority && conn.dataChannel &&
+        conn.dataChannel.bufferedAmount > NET_CFG.maxBufferedBytes) continue;
     try { conn.send(msg); } catch (e) { /* closeで掃除される */ }
   }
 }
 
-function sendToHost(msg) {
+function sendToHost(msg, lowPriority = false) {
   if (NET.hostConn && NET.hostConn.open) {
+    const dc = NET.hostConn.dataChannel;
+    if (lowPriority && dc && dc.bufferedAmount > NET_CFG.maxBufferedBytes) return;
     try { NET.hostConn.send(msg); } catch (e) { /* ignore */ }
   }
 }
@@ -506,24 +662,34 @@ function watchIce(conn, onDead) {
   };
   const check = () => {
     const st = pc.iceConnectionState;
-    if (st === 'failed' || st === 'closed') fire();
-    else if (st === 'disconnected') {
+    const cs = pc.connectionState;
+    if (st === 'failed' || st === 'closed' || cs === 'failed' || cs === 'closed') fire();
+    else if (st === 'disconnected' || cs === 'disconnected') {
       clearTimeout(timer);
       timer = setTimeout(() => {
         if (pc.iceConnectionState === 'disconnected' ||
-            pc.iceConnectionState === 'failed') fire();
+            pc.iceConnectionState === 'failed' ||
+            pc.connectionState === 'disconnected' ||
+            pc.connectionState === 'failed') fire();
       }, NET_CFG.iceGraceMs);
     } else {
       clearTimeout(timer);
     }
   };
   pc.addEventListener('iceconnectionstatechange', check);
+  pc.addEventListener('connectionstatechange', check);
   check();
 }
 ```
 
 `iceConnectionState` はブラウザによって遷移が異なる。`disconnected` は一時的なこともあるので
-即切断せず、猶予を置く。`close`/`error` は即時。
+即切断せず、15秒程度の猶予を置く。`failed`/`closed` と `close`/`error` は即時。
+モバイルのバックグラウンドや WiFi/4G 切替では猶予を超えることもあるため、切断後の自動再参加は
+アプリ要件に応じて追加する（この最小構成は手動再参加）。
+
+シグナリングの切断・エラーは DataChannel の切断ではない。確立後は `peer.reconnect()` を
+バックオフ付きで呼び、既存の DataConnection を閉じない。`open` は再接続でも再発火するので、
+初回だけ `connect()` やロビー初期化を行う。
 
 ## 7. 位置送信（8Hz）
 
@@ -543,10 +709,13 @@ function updateNet(dt) {
     pitch: Math.round(player.pitch * 100) / 100,
     fly: !!player.fly,
   };
-  if (NET.mode === 'host') broadcast({ id: NET.myId, ...msg });
-  else sendToHost(msg);
+  if (NET.mode === 'host') broadcast({ id: NET.myId, ...msg }, undefined, true);
+  else sendToHost(msg, true);
 }
 ```
+
+位置のような低優先度メッセージは、送信バッファが詰まっている接続には積まずに捨てる。
+制御・編集・`init` は捨てず、別の高優先度扱いにする。負荷時も位置の最新値が次周期で届く。
 
 受信側は `id` ごとに目標値を持ち、フレームごとに補間する。
 
@@ -572,6 +741,7 @@ function onHostLost() {
   if (NET.disconnected || NET.closing) return;
   NET.disconnected = true;
   clearTimeout(NET.connectTimer);
+  clearSignalingRetry();
 
   if (state.phase === 'lobby') {
     APP.onStatus('ホストが退出した', 'error');
@@ -583,28 +753,35 @@ function onHostLost() {
   APP.onHostLost();
 }
 
-let netClosing = false;
 function cleanupNet() {
-  if (netClosing) return;
-  netClosing = true;
+  if (NET.closing) return;
+  NET.closing = true;
   if (NET.mode === 'host' && NET.peer) {
     try { broadcast({ t: 'bye' }); } catch (e) {}
   }
   clearTimeout(NET.connectTimer);
-  for (const conn of NET.conns.values()) { try { conn.close(); } catch (e) {} }
+  clearTimeout(NET.joinRetryTimer);
+  NET.connectTimer = 0;
+  NET.joinRetryTimer = 0;
+  clearSignalingRetry();
+  const conns = [...NET.conns.values()];
   NET.conns.clear();
-  if (NET.hostConn) { try { NET.hostConn.close(); } catch (e) {} }
+  for (const conn of conns) { try { conn.close(); } catch (e) {} }
+  const hostConn = NET.hostConn;
   NET.hostConn = null;
-  if (NET.peer) { try { NET.peer.destroy(); } catch (e) {} }
+  if (hostConn) { try { hostConn.close(); } catch (e) {} }
+  const peer = NET.peer;
   NET.peer = null;
+  if (peer) { try { peer.destroy(); } catch (e) {} }
   NET.roster.clear();
   NET.hostId = '';
-  netClosing = false;
+  NET.signalingBlocked = false;
+  NET.closing = false;
 }
 ```
 
-`netClosing` は、自分から閉じたときに `close` イベントが退出処理を再帰呼び出しするのを防ぐ。
-`peer.destroy()` の後に `close` が来ても、`NET.peer !== p` のガードで無視する。
+`NET.closing` は、自分から閉じたときに `close` イベントが退出処理を再帰呼び出しするのを防ぐ。
+接続・タイマーを先に無効化してから `close()` / `destroy()` するので、掃除中のイベントも無視される。
 
 ## 9. エラー表示
 
@@ -614,10 +791,14 @@ function handlePeerError(err) {
   const msg =
     type === 'peer-unavailable' ? 'そのコードの部屋が見つからない' :
     type === 'unavailable-id' ? '部屋コードがぶつかった。もう一度' :
-    type === 'network' || type === 'server-error' || type === 'socket-error'
+    type === 'network' || type === 'server-error' ||
+    type === 'socket-error' || type === 'socket-closed'
       ? 'シグナリングサーバーに繋がらない。ネット接続を確認して' :
+    type === 'timeout' ? '応答がない。コードとネット接続を確認して' :
     type === 'browser-incompatible' ? 'このブラウザはP2P通信に非対応' :
-    type === 'webrtc' ? 'P2P接続に失敗した。別のネットワークで試して' :
+    type === 'webrtc' || type === 'negotiation-failed' ||
+    type === 'connection-closed'
+      ? 'P2P接続に失敗した。TURN設定とネット接続を確認して' :
     '通信に失敗した';
   cleanupNet();
   NET.mode = 'solo';
@@ -626,7 +807,8 @@ function handlePeerError(err) {
 ```
 
 `peer-unavailable` は存在しないホストID、`unavailable-id` はホストIDの衝突、
-`network`/`server-error` はシグナリング到達不能、`webrtc` はNAT/ICE失敗の可能性が高い。
+`network`/`server-error`/`socket-error` はシグナリング到達不能、
+`webrtc`/`negotiation-failed` はNAT/ICE失敗の可能性が高い。
 ユーザーに区別できる文言を出す。
 
 ## 10. UIの最小構成
