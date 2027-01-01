@@ -39,11 +39,16 @@ const css = await page.evaluate(() => {
     body: [body.position, body.overflow, body.overscrollBehavior, body.touchAction, body.userSelect],
     appHeight: app.getBoundingClientRect().height,
     innerHeight,
+    appBoxSizing: getComputedStyle(app).boxSizing,
     appTouch: getComputedStyle(app).touchAction,
     canvasTouch: canvas.touchAction,
     canvasSelect: canvas.userSelect,
     panelTouch: panel.touchAction,
     panelOverflowY: panel.overflowY,
+    panelPointer: panel.pointerEvents,
+    overlayPosition: getComputedStyle(document.querySelector('.overlay')).position,
+    overlayZIndex: getComputedStyle(document.querySelector('.overlay')).zIndex,
+    overlayPointer: getComputedStyle(document.querySelector('.overlay')).pointerEvents,
     hudPointer: hud.pointerEvents,
     buttonTouch: getComputedStyle(document.querySelector('button')).touchAction,
   };
@@ -56,10 +61,11 @@ const css = await page.evaluate(() => {
 | --- | --- |
 | `html` | `overflow: hidden`, `overscroll-behavior: none`, `touch-action: pan-y` |
 | `body` | `position: fixed`, `overflow: hidden`, `overscroll-behavior: none`, `touch-action: pan-y` |
-| `.app` | 高さが `innerHeight` とほぼ一致（±1px）、`overflow: hidden`, `touch-action: pan-y` |
+| `.app` | `box-sizing: border-box`、高さが `innerHeight` とほぼ一致（±1px）、`overflow: hidden`, `touch-action: pan-y` |
 | `#game` | `touch-action: none`, `user-select: none` |
-| `.panel` | `touch-action: pan-y`, `overflow-y: auto` |
-| HUD・オーバーレイ外枠 | `pointer-events: none`（パネルとボタンは `auto`） |
+| `.overlay` | `position: absolute`, `z-index` が Canvas より上、`pointer-events: none`、高さが `.stage` と一致 |
+| `.panel` | `pointer-events: auto`, `touch-action: pan-y`, `overflow-y: auto` |
+| HUD 外枠 | `pointer-events: none` |
 | ボタン | `touch-action: manipulation` |
 | `body` の `user-select` | 本文を選択できるなら `auto` のまま（`none` にしない） |
 
@@ -90,6 +96,65 @@ const lock = await page.evaluate(async () => {
 - `#game` の矩形が `.stage` のクライアント領域と一致する
 - 表示中のパネルが `.stage` 内に収まる（収まらない場合はパネル内スクロールができる）
 - ページの横スクロールが出ない
+
+### ヒットテストと長いパネル
+
+「Canvas がボタンの上に被っていないか」「長い内容でも末尾までスクロールできるか」は実際の座標で見る。
+画面内に見えているボタンで行う。
+
+```js
+const hit = await page.evaluate(() => {
+  const stage = document.querySelector('.stage');
+  const overlay = document.querySelector('.overlay');
+  const panel = document.querySelector('.panel:not([hidden])');
+  const firstBtn = panel.querySelector('button');
+  const sRect = stage.getBoundingClientRect();
+  const oRect = overlay.getBoundingClientRect();
+  const bRect = firstBtn.getBoundingClientRect();
+  const hitEl = document.elementFromPoint(
+    bRect.left + bRect.width / 2, bRect.top + bRect.height / 2
+  );
+
+  // 高さ1000pxの内容と末尾ボタンを一時追加する
+  const spacer = document.createElement('div');
+  spacer.style.height = '1000px';
+  spacer.setAttribute('aria-hidden', 'true');
+  const lastBtn = document.createElement('button');
+  lastBtn.type = 'button';
+  lastBtn.textContent = '末尾ボタン';
+  panel.appendChild(spacer);
+  panel.appendChild(lastBtn);
+
+  const pRect = panel.getBoundingClientRect();
+  const panelFits = pRect.top >= sRect.top - 1 && pRect.bottom <= sRect.bottom + 1;
+  const scrollable = panel.scrollHeight > panel.clientHeight + 1;
+  panel.scrollTop = panel.scrollHeight;
+  const lastRect = lastBtn.getBoundingClientRect();
+  const visibleRect = panel.getBoundingClientRect();
+  const lastVisible = lastRect.top >= visibleRect.top - 1 && lastRect.bottom <= visibleRect.bottom + 1;
+  const hitLast = document.elementFromPoint(
+    lastRect.left + lastRect.width / 2, lastRect.top + lastRect.height / 2
+  );
+
+  spacer.remove();
+  lastBtn.remove();
+  panel.scrollTop = 0;
+
+  return {
+    overlayCoversStage: Math.abs(oRect.width - sRect.width) < 1.5 && Math.abs(oRect.height - sRect.height) < 1.5,
+    hitStartsButton: hitEl === firstBtn || firstBtn.contains(hitEl),
+    panelFits,
+    scrollable,
+    lastVisible,
+    hitLastButton: hitLast === lastBtn || lastBtn.contains(hitLast),
+  };
+});
+// すべて true が合格
+```
+
+- `overlayCoversStage` が `false` なら `.overlay` に `position: absolute; inset: 0` が当たっていない。
+- `hitStartsButton` が `false` なら Canvas がパネルの上に描画されている。`.overlay` に `z-index` を付ける。
+- `lastVisible` / `hitLastButton` が `false` なら `.overlay` の高さが未確定で、`max-height: 100%` が効いていない。
 
 ## 3. 合成イベントでガードの分岐を確認
 
@@ -132,9 +197,18 @@ const guard = await page.evaluate(() => {
   out.canvasPullDelta = snap().pullBlocked - pull1;
   reset();
 
-  // パネルを一時的に溢れさせて、単指スクロールだけ通ることを見る
-  panel.style.maxHeight = '100px';
-  out.scrollPanelMove = fire('touchmove', panel, [mk(12, panel)]);
+  // パネルを一時的に溢れさせる。高さを足すだけでは足りないので、必ず溢れたことを確認する
+  const spacer = document.createElement('div');
+  spacer.style.height = '600px';
+  spacer.style.flex = 'none';
+  spacer.setAttribute('aria-hidden', 'true');
+  panel.appendChild(spacer);
+  panel.style.maxHeight = '120px';
+  panel.scrollTop = 0;
+  out.panelScrollable = panel.scrollHeight > panel.clientHeight + 1;
+  out.scrollPanelMove = out.panelScrollable
+    ? fire('touchmove', panel, [mk(12, panel)])
+    : null;
   const pinchBefore = snap().pinchBlocked;
   const a = mk(13, panel);
   const b = mk(14, panel);
@@ -142,6 +216,8 @@ const guard = await page.evaluate(() => {
   out.pinchDelta = snap().pinchBlocked - pinchBefore;
   reset();
   panel.style.maxHeight = '';
+  panel.scrollTop = 0;
+  spacer.remove();
 
   out.gestureStart = (() => {
     const ev = new Event('gesturestart', { bubbles: true, cancelable: true });
@@ -166,14 +242,52 @@ const guard = await page.evaluate(() => {
 | `footerMove` / `canvasMove` | `true` |
 | `pullDelta` | フッター等のドラッグで +1 |
 | `canvasPullDelta` | 0（Canvas のドラッグは引っぱりに数えない） |
+| `panelScrollable` | `true`（検証用に溢れさせられている） |
 | `scrollPanelMove` | `false`（パネル内の単指スクロールは通す） |
 | `panelPinch` | `true`、`pinchDelta` は 1 ジェスチャーで +1（`touchmove` の連続で増え続けない） |
 | `gestureStart` | `true` |
 | `contextmenu` | `true` |
 
 - `Touch` コンストラクタは Chromium 系のヘッドレスで使える。使えない環境では CDP のタッチで代用する。
-- パネルを溢れさせるために `style.maxHeight` を一時的に変えてよい（検証後に戻す）。
+- パネルを溢れさせるために、検証用のスペーサー要素を一時追加し `style.maxHeight` を変えてよい。
+  **`scrollHeight > clientHeight + 1` を確認してからイベントを送り**、終了後にスペーサーを削除して `maxHeight` と `scrollTop` を元に戻す。
+  `maxHeight` を下げるだけでは内容が短いと溢れない。
 - `gesturechange` / `gestureend` も同様に `defaultPrevented` を確認し、`touchend` でラッチが戻ることも見る。
+
+### 埋め込みモードの確認
+
+ゲームをページの一部に埋め込んだ構成では、**ゲームの外の操作が標準のまま**であることを見る。
+
+```js
+const embedded = await page.evaluate(() => {
+  const root = document.querySelector('.game-embed');
+  const outside = document.querySelector('article') || document.body;
+  const canvas = root.querySelector('#game');
+  const mk = (id, target) => new Touch({
+    identifier: id, target, clientX: 0, clientY: 0, pageX: 0, pageY: 0,
+  });
+  const fire = (target, touches) => {
+    const ev = new TouchEvent('touchmove', {
+      bubbles: true, cancelable: true, touches, targetTouches: touches, changedTouches: touches,
+    });
+    target.dispatchEvent(ev);
+    return ev.defaultPrevented;
+  };
+  return {
+    meta: document.querySelector('meta[name="viewport"]').content,
+    htmlOverflow: getComputedStyle(document.documentElement).overflow,
+    bodyPosition: getComputedStyle(document.body).position,
+    outsideBlocked: fire(outside, [mk(1, outside)]),
+    insideBlocked: fire(canvas, [mk(2, canvas)]),
+  };
+});
+// meta に user-scalable=no / maximum-scale が無い、htmlOverflow !== 'hidden'、bodyPosition !== 'fixed'、
+// outsideBlocked === false、insideBlocked === true が合格
+```
+
+- ゲーム外の本文は単指でスクロールでき、2本指ピンチも標準どおり効くこと（合成イベントで `preventDefault` されないこと）。
+- ゲームのルート内では、フルスクリーン時と同じく Canvas・パネル・ピンチのガードが効くこと。
+- ゲーム外の `gesturestart` が抑止されないことも確認する（`guardRoot` が `document` のままだと失敗する）。
 
 ## 4. タッチ相当イベント（CDP）で確認
 
@@ -226,18 +340,45 @@ await send('touchEnd', []);
 
 ### 4-3. パネル内スクロール（通すべき操作）
 
-パネルが溢れる画面（例: 390x500）で、パネル中央から上へドラッグする。
+パネルを一時的に溢れさせてから、パネル中央付近から上へドラッグする。
 
 ```js
-await send('touchStart', [{ x: px, y: py, id: 0 }]);
+// 1) パネルを一時的に溢れさせる
+const p = await page.evaluate(() => {
+  const panel = document.querySelector('.panel:not([hidden])');
+  const spacer = document.createElement('div');
+  spacer.id = 'verify-spacer';
+  spacer.style.height = '600px';
+  spacer.style.flex = 'none';
+  spacer.setAttribute('aria-hidden', 'true');
+  panel.appendChild(spacer);
+  panel.style.maxHeight = '120px';
+  panel.scrollTop = 0;
+  const r = panel.getBoundingClientRect();
+  return {
+    scrollable: panel.scrollHeight > panel.clientHeight + 1,
+    x: r.left + r.width / 2,
+    y: r.top + Math.min(r.height / 2, 80),
+  };
+});
+// p.scrollable === true を確認してから
+await send('touchStart', [{ x: p.x, y: p.y, id: 0 }]);
 for (let i = 1; i <= 8; i += 1) {
-  await send('touchMove', [{ x: px, y: py - i * 15, id: 0 }]);
+  await send('touchMove', [{ x: p.x, y: p.y - i * 15, id: 0 }]);
 }
 await send('touchEnd', []);
 // → panel.scrollTop > 0、window.scrollY === 0、pullBlocked は増えない
+
+// 2) 後片付け（検証が失敗しても必ず戻す）
+await page.evaluate(() => {
+  const panel = document.querySelector('.panel:not([hidden])');
+  document.querySelector('#verify-spacer')?.remove();
+  panel.style.maxHeight = '';
+  panel.scrollTop = 0;
+});
 ```
 
-`scrollTop` が 0 のままなら、`document` の `touchmove` がパネル内スクロールまで止めている。
+`scrollTop` が 0 のままなら、`guardRoot` の `touchmove` がパネル内スクロールまで止めている。
 `canScrollInsidePanel()` のセレクタと `scrollHeight > clientHeight + 1` の判定を確認する。
 
 ### 4-4. 下ベゼル付近からの引っぱり（止めるべき操作）

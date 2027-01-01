@@ -6,6 +6,7 @@
 ## 前提の HTML
 
 ```html
+<!-- フルスクリーン時のみ。埋め込みでは maximum-scale / user-scalable を付けない -->
 <meta name="viewport"
       content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 
@@ -34,12 +35,14 @@
 ```
 
 - `user-scalable=no` / `maximum-scale=1` は**保険**。iOS Safari は無視することがあるので、これだけに頼らない。
-- ゲーム画面がページの一部に埋め込まれ、ページ全体はスクロールさせたい場合は、
-  下の CSS の「1. 画面全体の固定」を入れない。その場合、ピンチとずり上がりはページ全体では抑止できない。
+- ゲームをページの一部に埋め込む場合は、viewport のズーム制限・「1. 画面全体の固定」・`document` への B 節リスナーをそのまま使わない。
+  適用範囲は後述の「埋め込み（ページの一部）で使う場合」を参照する。
 
 ## CSS
 
 ```css
+*, *::before, *::after { box-sizing: border-box; }   /* 100dvh に padding を加算させない */
+
 /* =========================================================
    1. 画面全体をビューポートに固定する（フルスクリーンゲームのページ）
    ========================================================= */
@@ -62,6 +65,7 @@ body {
 }
 
 .app {
+  box-sizing: border-box;
   height: 100vh;
   height: 100dvh;
   margin: 0 auto;
@@ -104,7 +108,21 @@ body {
    ========================================================= */
 .hud,
 .overlay {
+  position: absolute;
+  inset: 0;
   pointer-events: none;
+}
+
+.hud {
+  inset: 0 0 auto 0;
+  z-index: 2;
+}
+
+.overlay {
+  z-index: 1;                              /* 絶対配置の Canvas より手前に描画する */
+  display: grid;
+  place-items: center;
+  padding: 16px;
 }
 
 .panel {
@@ -152,6 +170,10 @@ button,
 
 **考え方**
 
+- `box-sizing: border-box` を全体に入れ、`.app` の `100dvh` に上下 padding が加算されないようにする。
+- `.overlay` は `position: absolute; inset: 0; z-index: 1` で `.stage` 全体に重ねる。位置指定がないと
+  絶対配置の Canvas が通常フローのパネルより手前に描画され、ボタンのタップが Canvas に吸われる。
+- `.overlay` に高さの基準ができるので、`.panel` の `max-height: 100%` が効き、長い内容はパネル内でスクロールできる。
 - `touch-action: pan-y` は「縦パンだけ許可、ピンチ・ダブルタップズームは許可しない」。
   パネルのスクロールを残すため、`.app` 全体には `none` ではなく `pan-y` を使う。
 - `touch-action` は、タッチされた要素から**スクロールコンテナまでの祖先**の値が掛け合わされる。
@@ -214,8 +236,11 @@ canvas.addEventListener('contextmenu', (event) => {
 });
 
 /* =========================================================
-   B. 画面全体：ピンチズームとページのずり上がりを止める
+   B. 画面全体（埋め込み時はゲームのルート）：ピンチズームとページのずり上がりを止める
    ========================================================= */
+// フルスクリーンは document。埋め込みではゲームのルート要素に変更する（後述）。
+const guardRoot = document;
+
 function canScrollInsidePanel(target) {
   if (!(target instanceof Element)) return false;
   const panel = target.closest('.panel');
@@ -243,10 +268,10 @@ function resetLatches(event) {
   if (event.touches.length < 2) pinchLatched = false;
   if (event.touches.length === 0) pullLatched = false;
 }
-document.addEventListener('touchend', resetLatches, { passive: true });
-document.addEventListener('touchcancel', resetLatches, { passive: true });
+guardRoot.addEventListener('touchend', resetLatches, { passive: true });
+guardRoot.addEventListener('touchcancel', resetLatches, { passive: true });
 
-document.addEventListener('touchmove', (event) => {
+guardRoot.addEventListener('touchmove', (event) => {
   const multiTouch = event.touches.length > 1;
   const onCanvas = event.target instanceof Element && event.target.closest('#game') !== null;
 
@@ -261,9 +286,9 @@ document.addEventListener('touchmove', (event) => {
   if (event.cancelable) event.preventDefault();
 }, { passive: false });
 
-// iOS Safari のページピンチ（非標準の gesture イベント）。document の capture で画面全域を拾う。
+// iOS Safari のページピンチ（非標準の gesture イベント）。guardRoot の capture で対象範囲を拾う。
 for (const type of ['gesturestart', 'gesturechange', 'gestureend']) {
-  document.addEventListener(type, (event) => {
+  guardRoot.addEventListener(type, (event) => {
     if (type === 'gesturestart') notePinch();
     if (event.cancelable) event.preventDefault();
   }, { passive: false, capture: true });
@@ -366,10 +391,44 @@ function blurActive() {
 // 非表示になったボタンが Space で再クリックされるのを防ぐ。
 ```
 
+## 埋め込み（ページの一部）で使う場合
+
+ゲームを記事ページなどに埋め込み、ゲームの外では普通にスクロール・ピンチさせたいときは、
+**固定用 CSS と画面全体ガードをゲームのルートに閉じ込める**。`document` に付けると本文の操作まで止まる。
+
+1. **viewport meta**：`maximum-scale` / `user-scalable=no` を付けない。
+   ```html
+   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+   ```
+2. **CSS**：`html` / `body` のロック（`position: fixed` / `overflow: hidden` / `overscroll-behavior`）と
+   `.app` の `height: 100dvh` を入れない。ゲームのルートに高さと `position: relative` を与える。
+   ```css
+   .game-embed {
+     position: relative;
+     height: min(70dvh, 640px);   /* 例。ゲームの表示サイズに合わせる */
+     display: flex;
+     flex-direction: column;
+     overflow: hidden;
+     touch-action: pan-y;         /* ルート内のピンチを禁止。パネルの縦スクロールは残す */
+   }
+   ```
+   Canvas・パネル・ボタンの CSS（2〜6）はゲームのルート内にスコープしてそのまま使う。
+3. **JS**：`guardRoot` をゲームのルート要素にする。
+   ```js
+   const guardRoot = document.querySelector('.game-embed');
+   ```
+   B 節の `touchend` / `touchcancel` / `touchmove` / `gesture*` はすべて `guardRoot` に付く。
+   ゲームの外で始まったタッチは `guardRoot` を通過しないので、本文のスクロールとピンチは標準のまま残る。
+   `pointermove` / `pointerup` は `window` のままでよい（`canvas` 上の `pointerdown` で追跡を始めたポインターだけを見る）。
+4. **確認**：ゲーム外の本文を単指でスクロールでき、2本指ピンチが標準どおり効くこと。
+   ゲーム内の Canvas・パネルはフルスクリーン時と同じガードが効くこと。
+
 ## 適応のポイント
 
-- **複数の Canvas や別セレクタ**：`#game` を実際のセレクタに置き換える。`document` 側の
+- **複数の Canvas や別セレクタ**：`#game` を実際のセレクタに置き換える。`guardRoot` 側の
   `closest('#game')` も同じに揃える。Canvas が複数あるなら、共通クラスを付けて両方を対象にする。
+- **ゲームをページの一部に埋め込む**：`guardRoot` をゲームのルート要素にし、固定用 CSS と viewport の
+  ズーム制限を外す（「埋め込み（ページの一部）で使う場合」を参照）。
 - **スクロールできる領域が他にもある**：`canScrollInsidePanel()` の対象に追加する
   （例: `target.closest('.panel, .scroll-area')`）。許可しない領域はページのずり上がりとして止まる。
 - **Canvas の内部解像度が CSS サイズと違う**：`toCanvas()` で
