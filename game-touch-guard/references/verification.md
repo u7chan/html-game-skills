@@ -257,6 +257,7 @@ const guard = await page.evaluate(() => {
 ### 埋め込みモードの確認
 
 ゲームをページの一部に埋め込んだ構成では、**ゲームの外の操作が標準のまま**であることを見る。
+フッターがある場合は、`#game` の下端がフッターの上端を越えず、フッター上の `document.elementFromPoint()` がフッター自身かその子要素を返すことも確認する。
 
 ```js
 const embedded = await page.evaluate(() => {

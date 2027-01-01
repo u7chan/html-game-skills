@@ -412,7 +412,8 @@ function blurActive() {
      touch-action: pan-y;         /* ルート内のピンチを禁止。パネルの縦スクロールは残す */
    }
    ```
-   Canvas・パネル・ボタンの CSS（2〜6）はゲームのルート内にスコープしてそのまま使う。
+   第1節の `.stage` と第2〜6節の CSS をゲームのルート内にスコープして適用する。
+   `.stage` は Canvas とオーバーレイの配置基準になり、フッターを除いた残りの高さを占める。
 3. **JS**：`guardRoot` をゲームのルート要素にする。
    ```js
    const guardRoot = document.querySelector('.game-embed');
